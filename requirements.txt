@@ -1,0 +1,17 @@
+# Training + legacy .keras: use Python 3.10/3.11 (see docs/CLASSIFIER_RUNTIME.md).
+# On Python 3.12+, PyPI may only offer newer TensorFlow; use environment-classifier-tf216.yml.
+tensorflow==2.16.1
+numpy>=1.26,<2.0
+pandas>=2.2
+matplotlib>=3.8
+seaborn>=0.13
+scikit-learn>=1.4
+Pillow>=10.2
+tqdm>=4.66
+kagglehub>=0.2.4
+
+# FastAPI ML server (same pins as api/requirements.txt — keep in sync for one-shot install)
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
+pydantic>=2.6

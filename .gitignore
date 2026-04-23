@@ -1,0 +1,48 @@
+# Dependencies
+node_modules/
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.venv/
+venv/
+env/
+
+# Builds & caches
+web/dist/
+web/.vite/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# App-generated uploads (keep structure only if needed)
+server/uploads/*
+!server/uploads/.gitkeep
+
+# Datasets & large checkpoints (see README)
+data/
+
+# Optional: uncomment if model files are large
+# models/*.keras
+# models/*.h5
+# models/*.tflite
+
+# Training outputs
+outputs/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+*.log
+
+# Cursor / local
+.cursor/

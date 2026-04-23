@@ -1,0 +1,28 @@
+# Conda env for training + FastAPI with the pinned MobileNet stack (TF 2.16, Keras 2).
+# Existing models/mobilenetv2_waste*.keras files (Lambda preprocess) load reliably here.
+#
+#   conda env create -f environment-classifier-tf216.yml
+#   conda activate wasteMaterial-tf216
+#
+# Then: python -m uvicorn api.main:app --reload --host 127.0.0.1 --port 8000
+#
+name: wasteMaterial-tf216
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - tensorflow==2.16.1
+      - numpy>=1.26,<2.0
+      - pandas>=2.2
+      - matplotlib>=3.8
+      - seaborn>=0.13
+      - scikit-learn>=1.4
+      - Pillow>=10.2
+      - tqdm>=4.66
+      - kagglehub>=0.2.4
+      - fastapi>=0.110
+      - uvicorn[standard]>=0.29
+      - python-multipart>=0.0.9
+      - pydantic>=2.6
