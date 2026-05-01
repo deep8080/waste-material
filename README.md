@@ -1,7 +1,8 @@
-                # Waste Classification with MobileNetV2 (3-class)
+                # Waste Classification (3-class) — MobileNetV2 · EfficientNetV2-B0 ensemble
 
                 A deep-learning project that classifies waste images into **three colour-coded bins**
-                using **MobileNetV2** with transfer learning in **TensorFlow / Keras**:
+                using **MobileNetV2** (primary, deployable) and optionally **EfficientNetV2-B0** trained as a **second municipal tower**.
+                FastAPI blends both **softmax** outputs when both checkpoints exist (**ensemble inference**):
 
                 - 🟢 **Green · Organic** (food scraps, garden trimmings, compostables)
                 - 🔵 **Blue · Recyclable** (plastic, paper, metal, glass)
@@ -102,52 +103,66 @@
 
                 ## 2. Model Architecture
 
-                **Backbone:** `MobileNetV2` pre-trained on ImageNet (`include_top=False`, `alpha=1.0`).
+                ### Municipal classifier (single tower)
+
+                **Primary backbone:** `MobileNetV2` ImageNet weights (`include_top=False`, `alpha=1.0`).
+
+                **Head:** shared pattern for municipal models — BatchNorm-assisted dense layers, **`NUM_CLASSES`** softmax (default **three** bins from [`src/classes.py`](src/classes.py)). Preprocessing (`mobilenet_v2.preprocess_input`) is baked in as a `Lambda` so saved `.keras` graphs are self-contained.
 
                 ```
                 Input (224 × 224 × 3)
                         │
                         ▼
-                Data Augmentation (flip, rotate, zoom, contrast)  [train only]
+                Data augmentation (flip, rotate, zoom, contrast, brightness)  [train only]
                         │
                         ▼
-                Preprocessing (mobilenet_v2.preprocess_input: [-1, 1])
+                Lambda: mobilenet_v2.preprocess_input  → scaled inputs for MobileNet
                         │
                         ▼
-                MobileNetV2 base (frozen in Stage 1, partially un-frozen in Stage 2)
-                        │   → Output: 7 × 7 × 1280 feature map
-                        ▼
-                GlobalAveragePooling2D → 1280-D vector
+                MobileNetV2 base (frozen in Stage 1, last ~40 layers trainable in Stage 2)
                         │
                         ▼
-                Dropout(0.3)
+                GlobalAveragePooling2D
                         │
                         ▼
-                Dense(128, ReLU, L2=1e-4)
+                Dropout(0.35) → Dense(192, ReLU, L2) → BatchNorm → Dropout(0.35)
                         │
                         ▼
-                Dropout(0.3)
-                        │
-                        ▼
-                Dense(1, Sigmoid)  → P(Recyclable)
+                Dense(NUM_CLASSES, softmax)
                 ```
 
-                **Why MobileNetV2?**
+                ### Second tower + ensemble (optional)
 
-                - Only **~3.5 M parameters** and **~300 MB FLOPs** → fast enough for CPU / mobile / edge deployment.
-                - Depthwise-separable + inverted-residual blocks give a great accuracy-vs-efficiency trade-off.
-                - Pre-trained ImageNet weights transfer well to everyday-object imagery like household waste.
+                **Tower B:** identical head design in [`src/model.py`](src/model.py) with **`EfficientNetV2B0`** backbone and **`efficientnet_v2.preprocess_input`** (also inside the graph).
 
-                **Two-stage training**
+                Train the EfficientNet municipal weights separately, then FastAPI averages the two softmax vectors (weighted, configurable):
 
-                1. **Stage 1 — Feature extraction:** freeze the base, train only the classification head for ~10 epochs, LR = 1e-3.
-                2. **Stage 2 — Fine-tuning:** un-freeze the last ~30 layers of MobileNetV2 and train end-to-end with a low LR = 1e-5 for ~10 more epochs.
+                ```bash
+                python -m src.train --backbone efficientnet    # EfficientNet tower only
+                python -m src.train --backbone all             # MobileNet then EfficientNet
+                ```
 
-                **Loss / Metrics**
+                Checkpoints:
 
-                - Loss: `binary_crossentropy`
-                - Optimizer: `Adam`
-                - Metrics: Accuracy, Precision, Recall, AUC, F1 (via classification report)
+                | Role | Typical files |
+                |------|----------------|
+                | Municipal MobileNet | `models/mobilenetv2_waste.keras`, `mobilenetv2_waste_final.keras` |
+                | Municipal EfficientNet | `models/efficientnetv2b0_waste.keras`, `efficientnetv2b0_waste_final.keras` |
+
+                **Inference env (API):** `WASTE_MUNICIPAL_ENSEMBLE` (`auto` / `off` / `on`), `WASTE_ENSEMBLE_WEIGHT_MOBILENET`, `WASTE_ENSEMBLE_WEIGHT_EFFICIENTNET` — see [`docs/CLASSIFIER_RUNTIME.md`](docs/CLASSIFIER_RUNTIME.md).
+
+                **Why MobileNetV2 as default?** Small footprint, fast CPU inference, good fit for Flutter TFLite and edge bins. EfficientNet improves diversity for ensemble quality at the cost of a second forward pass.
+
+                ### Two-stage training (each backbone)
+
+                1. **Stage 1:** backbone frozen; train head (`INITIAL_LR`, `INITIAL_EPOCHS`, see [`src/config.py`](src/config.py)).
+                2. **Stage 2:** partially unfreeze the backbone (slice configured per architecture); cosine LR decay from `FINETUNE_LR`; `FINETUNE_EPOCHS`.
+
+                ### Loss / metrics
+
+                - Loss: categorical cross-entropy with **label smoothing** (0.05 by default).
+                - Optimizer: Adam (+ optional mixed precision on GPU).
+                - Metrics: categorical accuracy, top-k categorical accuracy during training.
 
                 ---
 
@@ -161,8 +176,8 @@
                 ├── src/                          # Python training pipeline
                 │   ├── config.py                 # paths & hyper-parameters
                 │   ├── data_loader.py            # tf.data pipelines + augmentation
-                │   ├── model.py                  # MobileNetV2 architecture
-                │   ├── train.py                  # two-stage training
+                │   ├── model.py                  # MobileNetV2 + EfficientNetV2-B0 builders
+                │   ├── train.py                  # two-stage training (--backbone mobilenet|efficientnet|all)
                 │   ├── evaluate.py               # metrics, confusion matrix, plots
                 │   ├── predict.py                # single-image / folder prediction
                 │   └── contamination.py          # secondary dry-stream QC scorer
@@ -171,9 +186,10 @@
                 │   ├── config.py                 # limits, CORS, version
                 │   ├── schemas.py                # Pydantic response models
                 │   ├── errors.py                 # structured WasteApiError
-                │   └── services/                 # uploads, MobileNet pipeline, model registry
+                │   └── services/                 # uploads, inference pipeline, model registry (ensemble)
                 ├── docs/
-                │   └── ARCHITECTURE.md           # system design & data flow
+                │   ├── ARCHITECTURE.md           # system design & data flow
+                │   └── CLASSIFIER_RUNTIME.md     # TF/.keras/Python compatibility + ensemble env
                 ├── server/                       # Node.js + MongoDB (port 3001)
                 │   ├── models/Prediction.js      # Mongoose schema
                 │   ├── routes/                   # history, bins, impact
@@ -198,6 +214,7 @@
                   subgraph ml [Python :8000]
                     API[FastAPI]
                     MN[MobileNetV2]
+                    EN[EfficientNetV2-B0 · optional]
                     QC[Contamination QC]
                   end
                   subgraph data [Node :3001]
@@ -209,6 +226,7 @@
                   UI -->|/history /bins /impact| HIST
                   UI --> BINS
                   API --> MN
+                  API -.-> EN
                   API --> QC
                   HIST --> MONGO
                   BINS --> MONGO
@@ -237,7 +255,7 @@
 
                 ### MobileNet `.keras` compatibility (Python / TensorFlow)
 
-                Checkpoints under `models/` were built for **TensorFlow 2.16** with **Python 3.10 or 3.11**. On **Python 3.12+** (especially **3.13**), Keras 3 and `Lambda` layer pickles may prevent **`/predict`** from loading the file. Use the Conda env **[`environment-classifier-tf216.yml`](environment-classifier-tf216.yml)** or a **3.11 venv** — see **[`docs/CLASSIFIER_RUNTIME.md`](docs/CLASSIFIER_RUNTIME.md)**.
+                Checkpoints under `models/` were built for **TensorFlow 2.16** with **Python 3.10 or 3.11**. On **Python 3.12+** (especially **3.13**), Keras 3 and `Lambda` layer pickles may prevent **`/predict`** from loading the file. Use the Conda env **[`environment-classifier-tf216.yml`](environment-classifier-tf216.yml)** or a **3.11 venv** — see **[`docs/CLASSIFIER_RUNTIME.md`](docs/CLASSIFIER_RUNTIME.md)**. The same guidance applies to **`efficientnetv2b0_waste*.keras`** (separate `Lambda` for EfficientNet preprocess).
 
                 ---
 
@@ -283,7 +301,14 @@
                 ### Step 4 — Train the model (higher-tier pipeline)
 
                 ```bash
+                # Default: municipal MobileNetV2 only (writes models/mobilenetv2_waste*.keras)
                 python -m src.train
+
+                # EfficientNet municipal tower only
+                python -m src.train --backbone efficientnet
+
+                # Train MobileNet then EfficientNet (recommended before enabling API ensemble)
+                python -m src.train --backbone all
                 ```
 
                 Our training pipeline is tuned for quality, not just speed. Every one of these knobs
@@ -301,8 +326,10 @@
                 | **Class-weighted loss** | `compute_class_weights` | Keeps rare classes (typically Hazardous) from being ignored. |
                 | **EarlyStopping + restore best** | callbacks | Never saves an over-fit model. |
                 | **ModelCheckpoint (val-acc)** | callbacks | `models/mobilenetv2_waste.keras` is always the best-so-far. |
-                | **CSVLogger + TensorBoard** | callbacks | Full run history for debugging and reports. |
+                | **CSVLogger + TensorBoard** | callbacks | Per backbone: ``outputs/<backbone>_history_stage*.csv``; TB under ``outputs/tb_logs/``. |
                 | **Reproducible seeds** | `_seed_everything` | Re-run the exact same training. |
+
+                EfficientNet batches use more VRAM — lower `WASTE_BATCH_SIZE` if GPU OOM during `--backbone efficientnet`.
 
                 While training you can watch live metrics with:
 
@@ -310,13 +337,19 @@
                 tensorboard --logdir outputs/tb_logs
                 ```
 
-                **Outputs:**
+                **Outputs (MobileNet · default)**
 
                 - `models/mobilenetv2_waste.keras` — best model by val accuracy.
-                - `models/mobilenetv2_waste_final.keras` — final weights.
-                - `outputs/history.csv`, `outputs/history_stage1.csv`, `outputs/history_stage2.csv`.
+                - `models/mobilenetv2_waste_final.keras` — weights after Stage 2 save.
+                - `outputs/history.csv` — full combined history (MobileNet default run).
+                - `outputs/mobilenet_history_stage1.csv`, `outputs/mobilenet_history_stage2.csv` — per-stage logs.
                 - `outputs/training_curves.png` — accuracy / loss plots.
                 - `outputs/tb_logs/` — TensorBoard event files.
+
+                **Outputs (EfficientNet tower)**
+
+                - `models/efficientnetv2b0_waste.keras`, `models/efficientnetv2b0_waste_final.keras`
+                - `outputs/history_efficientnet.csv`, `outputs/efficientnet_history_stage*.csv`, `outputs/training_curves_efficientnet.png`
 
                 > **No dataset yet?** Run `python -m src.make_dummy_model` to generate a valid-but-untrained 3-class model so the API and UI boot end-to-end while you prepare real data.
 
@@ -340,6 +373,9 @@
 
                 # folder
                 python -m src.predict --folder path/to/images/
+
+                # combine both municipal towers when trained
+                python -m src.predict --ensemble --image path/to/item.jpg
                 ```
 
                 Output example:
@@ -380,7 +416,7 @@
 
                 1. Append a new `WasteClass(...)` entry to [`src/classes.py`](src/classes.py).
                 2. Create the matching folder under `data/DATASET/TRAIN/<folder>/` and `TEST/<folder>/`.
-                3. Retrain: `python -m src.train`.
+                3. Retrain: `python -m src.train` (and `python -m src.train --backbone efficientnet` if you use the ensemble tower).
 
                 The API's `/classes` endpoint, the React `lib/classes.js` map, the map-page bin legend, and the SDG impact calculator all read the canonical list at runtime, so the new category appears everywhere automatically (you just need to pick its colour and emoji in `classes.py`).
 
