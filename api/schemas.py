@@ -39,3 +39,7 @@ class PredictionResponse(BaseModel):
     classifier_profile: Literal["municipal", "underwater"] = Field(
         description="Which classifier produced this prediction (municipal 3-bin vs underwater 15-class).",
     )
+    ensemble: bool = Field(
+        default=False,
+        description="Municipal only: true when prediction blended MobileNetV2 + EfficientNetV2-B0.",
+    )

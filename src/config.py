@@ -82,6 +82,8 @@ INITIAL_LR = 1e-3
 FINETUNE_EPOCHS = 25
 FINETUNE_LR = 1e-4
 FINETUNE_AT_LAYER = -40     # un-freeze last 40 layers of MobileNetV2
+# EfficientNetV2-B0 — last ~50 conv blocks (depth differs from MobileNet).
+EFFICIENTNET_FINETUNE_AT_LAYER = -50
 
 # Regularisation / head capacity
 DROPOUT = 0.35
@@ -112,4 +114,9 @@ USE_MIXED_PRECISION = True
 MODEL_NAME = "mobilenetv2_waste"
 BEST_MODEL_PATH = MODELS_DIR / f"{MODEL_NAME}.keras"
 FINAL_MODEL_PATH = MODELS_DIR / f"{MODEL_NAME}_final.keras"
+
+# Second tower for municipal ensemble (train with ``python -m src.train --backbone efficientnet``).
+EFFICIENTNET_MODEL_NAME = "efficientnetv2b0_waste"
+EFFICIENTNET_BEST_MODEL_PATH = MODELS_DIR / f"{EFFICIENTNET_MODEL_NAME}.keras"
+EFFICIENTNET_FINAL_MODEL_PATH = MODELS_DIR / f"{EFFICIENTNET_MODEL_NAME}_final.keras"
 HISTORY_PATH = OUTPUTS_DIR / "history.csv"

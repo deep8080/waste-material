@@ -28,7 +28,7 @@ from src.underwater_classes import (  # noqa: E402
     to_public_metadata as underwater_to_public_metadata,
 )
 from src import contamination as waste_contamination  # noqa: E402
-from api.config import API_VERSION, CORS_ORIGINS  # noqa: E402
+from api.config import API_VERSION, CORS_ORIGINS, municipal_ensemble_policy  # noqa: E402
 from api.errors import WasteApiError  # noqa: E402
 from api.schemas import PredictionResponse  # noqa: E402
 from api.services import model_registry  # noqa: E402
@@ -36,6 +36,7 @@ from api.services.mobilenet_pipeline import (  # noqa: E402
     mobilenet_to_prediction_response,
     prepare_image_batch,
     run_mobilenet,
+    run_municipal_ensemble_or_single,
 )
 from api.services.uploads import read_validated_image_bytes  # noqa: E402
 
@@ -125,6 +126,14 @@ async def predict(
     ):
         return await _predict_underwater(file)
     model_registry.ensure_municipal_loaded()
+    if model_registry.municipal_ensemble_required_but_missing():
+        raise WasteApiError(
+            "Municipal ensemble required (WASTE_MUNICIPAL_ENSEMBLE=on) but MobileNet and/or "
+            "EfficientNet checkpoint did not load. Train both towers and place weights under "
+            "./models/ (see python -m src.train --backbone all).",
+            status_code=503,
+            code="ensemble_unavailable",
+        )
     m = model_registry.classifier_model
     if m is None:
         raise WasteApiError(
@@ -134,8 +143,14 @@ async def predict(
         )
     raw = await read_validated_image_bytes(file)
     batch = prepare_image_batch(raw)
-    run = run_mobilenet(m, batch)
-    return mobilenet_to_prediction_response(run)
+    use_ens = model_registry.municipal_should_use_ensemble()
+    run = run_municipal_ensemble_or_single(
+        m,
+        model_registry.efficient_classifier_model,
+        batch=batch,
+        use_ensemble=use_ens,
+    )
+    return mobilenet_to_prediction_response(run, ensemble=use_ens)
 
 
 @ml_router.post("/predict/underwater", response_model=PredictionResponse)
@@ -158,7 +173,7 @@ def create_app() -> FastAPI:
 
     application = FastAPI(
         title="Waste Classification API",
-        description="MobileNetV2 whole-image classifier + contamination QC.",
+        description="MobileNetV2 municipal classifier with optional EfficientNetV2-B0 ensemble; underwater MobileNetV2.",
         version=API_VERSION,
         lifespan=lifespan,
     )
@@ -247,6 +262,16 @@ def create_app() -> FastAPI:
                 uw_actual = int(uw.output_shape[-1])
             except Exception:
                 uw_actual = None
+        uf = model_registry.efficient_classifier_model
+        uf_actual = None
+        if uf is not None:
+            try:
+                uf_actual = int(uf.output_shape[-1])
+            except Exception:
+                uf_actual = None
+        ens = model_registry.municipal_should_use_ensemble()
+        ens_req = municipal_ensemble_policy() == "on"
+        ens_missing = model_registry.municipal_ensemble_required_but_missing()
         return {
             "status": "ok" if m is not None else "model_missing",
             "api_version": API_VERSION,
@@ -254,6 +279,11 @@ def create_app() -> FastAPI:
             "expected_classes": expected,
             "model_output_classes": actual,
             "classes_match": (actual == expected) if actual is not None else None,
+            "efficientnet_municipal_loaded": uf is not None,
+            "efficientnet_model_output_classes": uf_actual,
+            "municipal_ensemble_active": ens,
+            "municipal_ensemble_required": ens_req,
+            "municipal_ensemble_unavailable": ens_missing,
             "underwater_model_loaded": uw is not None,
             "underwater_expected_classes": uw_expected,
             "underwater_model_output_classes": uw_actual,

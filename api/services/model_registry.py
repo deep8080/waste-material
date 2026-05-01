@@ -9,11 +9,14 @@ import tensorflow as tf
 from api.config import (
     AUTO_UNDERWATER_PLACEHOLDER,
     BEST_MODEL_PATH,
+    EFFICIENTNET_BEST_MODEL_PATH,
+    EFFICIENTNET_FINAL_MODEL_PATH,
     FINAL_MODEL_PATH,
     MODEL_DIR,
     REBUILD_UNDERWATER_IF_LOAD_FAILS,
     UNDERWATER_BEST_MODEL_PATH,
     UNDERWATER_FINAL_MODEL_PATH,
+    municipal_ensemble_policy,
 )
 
 
@@ -66,6 +69,13 @@ def _materialize_underwater_placeholder_if_missing() -> None:
         print(f"[api] WARNING: could not build underwater placeholder: {exc}")
 
 
+def load_efficient_classifier() -> Optional[tf.keras.Model]:
+    return _load_first_available(
+        (EFFICIENTNET_BEST_MODEL_PATH, EFFICIENTNET_FINAL_MODEL_PATH),
+        "municipal-efficientnet",
+    )
+
+
 def load_keras_classifier() -> Optional[tf.keras.Model]:
     return _load_first_available((BEST_MODEL_PATH, FINAL_MODEL_PATH), "municipal")
 
@@ -105,20 +115,62 @@ def load_underwater_classifier() -> Optional[tf.keras.Model]:
 
 
 classifier_model: Optional[tf.keras.Model] = None
+efficient_classifier_model: Optional[tf.keras.Model] = None
 underwater_classifier_model: Optional[tf.keras.Model] = None
 
 
+def municipal_ensemble_ready() -> bool:
+    """Both municipal towers loaded with matching output shape."""
+    m = classifier_model
+    e = efficient_classifier_model
+    if m is None or e is None:
+        return False
+    try:
+        mc = int(m.output_shape[-1])
+        ec = int(e.output_shape[-1])
+    except Exception:
+        return False
+    return mc == ec and mc > 0
+
+
+def municipal_should_use_ensemble() -> bool:
+    policy = municipal_ensemble_policy()
+    if policy == "off":
+        return False
+    if policy == "on":
+        return municipal_ensemble_ready()
+    return municipal_ensemble_ready()
+
+
+def municipal_ensemble_required_but_missing() -> bool:
+    """``WASTE_MUNICIPAL_ENSEMBLE=1`` but EfficientNet / MobileNet not both loadable."""
+    if municipal_ensemble_policy() != "on":
+        return False
+    return not municipal_ensemble_ready()
+
+
 def init_models() -> None:
-    global classifier_model, underwater_classifier_model
+    global classifier_model, efficient_classifier_model, underwater_classifier_model
     classifier_model = load_keras_classifier()
+    efficient_classifier_model = load_efficient_classifier()
     underwater_classifier_model = load_underwater_classifier()
+    if municipal_should_use_ensemble():
+        print("[api] Municipal ensemble active (MobileNetV2 + EfficientNetV2-B0).")
+    elif municipal_ensemble_policy() == "on" and not municipal_ensemble_ready():
+        print(
+            "[api] WASTE_MUNICIPAL_ENSEMBLE=on but both towers are not available; "
+            "POST /predict will return 503 until models/mobilenetv2_waste*.keras and "
+            "models/efficientnetv2b0_waste*.keras load successfully."
+        )
 
 
 def ensure_municipal_loaded() -> None:
     """Reload municipal weights if missing (e.g. file appeared after process start)."""
-    global classifier_model
+    global classifier_model, efficient_classifier_model
     if classifier_model is None:
         classifier_model = load_keras_classifier()
+    if efficient_classifier_model is None:
+        efficient_classifier_model = load_efficient_classifier()
 
 
 def ensure_underwater_loaded() -> None:

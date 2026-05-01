@@ -2,10 +2,12 @@
 model.py
 ========
 
-MobileNetV2-based N-class classifier for waste categorisation.
+MobileNetV2 and EfficientNetV2-B0 N-class classifiers for waste categorisation,
+plus a municipal **ensemble** at inference (average softmax, see API).
 
 Architectural choices aimed at "higher-tier" training:
     * MobileNetV2 backbone (ImageNet weights) - lightweight, deployable.
+    * EfficientNetV2-B0 for a second diverse view (own preprocess in-graph).
     * Built-in preprocessing via a Lambda layer so the SavedModel is
       self-contained (callers only pass raw uint8/float arrays).
     * Two-stage training: frozen backbone -> partial unfreeze.
@@ -20,11 +22,38 @@ from __future__ import annotations
 
 import tensorflow as tf
 from tensorflow.keras import layers, regularizers
-from tensorflow.keras.applications import MobileNetV2
+from tensorflow.keras.applications import EfficientNetV2B0, MobileNetV2
+from tensorflow.keras.applications.efficientnet_v2 import (
+    preprocess_input as efficientnet_v2_preprocess_input,
+)
 from tensorflow.keras.applications.mobilenet_v2 import preprocess_input
 
 from src import config
 from src.classes import NUM_CLASSES
+
+# Stable layer names for fine-tuning (see ``src.train``).
+MOBILENET_BACKBONE_LAYER_NAME = "mobilenetv2_1.00_224"
+# Wrapper Model holding EfficientNetV2-B0 (the Application class does not reliably accept ``name=``).
+EFFICIENTNET_V2_B0_BACKBONE_LAYER_NAME = "efficientnetv2_b0_base"
+
+
+def backbone_and_conv_stack_for_finetune(
+    full_model: tf.keras.Model,
+    backbone_layer_name: str,
+) -> tuple[tf.keras.Model, tf.keras.Model]:
+    """Return wrapper (if any) and the inner conv stack whose ``.layers`` are frozen by slice."""
+
+    outer = full_model.get_layer(backbone_layer_name)
+    if backbone_layer_name == MOBILENET_BACKBONE_LAYER_NAME:
+        return outer, outer
+    if backbone_layer_name != EFFICIENTNET_V2_B0_BACKBONE_LAYER_NAME:
+        raise ValueError(f"Unknown backbone_layer_name={backbone_layer_name!r}")
+    for lyr in outer.layers:
+        if isinstance(lyr, tf.keras.Model):
+            return outer, lyr
+    raise ValueError(
+        f"Could not find nested EfficientNet model inside {backbone_layer_name!r}"
+    )
 
 
 def build_model(
@@ -91,6 +120,71 @@ def build_model(
         name="predictions",
     )(x)
 
+    return tf.keras.Model(inputs, outputs, name=mname)
+
+
+def build_efficientnet_model(
+    fine_tune: bool = False,
+    *,
+    num_classes: int | None = None,
+    model_name: str | None = None,
+    cfg: object | None = None,
+) -> tf.keras.Model:
+    """Same head as ``build_model`` but EfficientNetV2-B0 + its preprocess."""
+    c = cfg if cfg is not None else config
+    default_nc = int(getattr(c, "NUM_CLASSES", NUM_CLASSES))
+    nc = default_nc if num_classes is None else int(num_classes)
+    mname = (
+        getattr(c, "EFFICIENTNET_MODEL_NAME", "efficientnetv2_b0_waste")
+        if model_name is None
+        else model_name
+    )
+    inputs = tf.keras.Input(
+        shape=(*c.IMG_SIZE, c.IMG_CHANNELS), name="image"
+    )
+    x = layers.Lambda(efficientnet_v2_preprocess_input, name="preprocess")(inputs)
+
+    inner_in = tf.keras.Input(shape=(*c.IMG_SIZE, c.IMG_CHANNELS), name="stem")
+    inner_out = EfficientNetV2B0(
+        include_top=False,
+        weights="imagenet",
+    )(inner_in)
+    base = tf.keras.Model(
+        inner_in,
+        inner_out,
+        name=EFFICIENTNET_V2_B0_BACKBONE_LAYER_NAME,
+    )
+    base.trainable = fine_tune
+    if fine_tune:
+        ft_slice = getattr(c, "EFFICIENTNET_FINETUNE_AT_LAYER", c.FINETUNE_AT_LAYER)
+        stacked = None
+        for lyr in base.layers:
+            if isinstance(lyr, tf.keras.Model):
+                stacked = lyr
+                break
+        if stacked is None:
+            raise RuntimeError("EfficientNet wrapper has no nested model")
+        stacked.trainable = True
+        for layer in stacked.layers[:ft_slice]:
+            layer.trainable = False
+
+    x = base(x, training=fine_tune)
+    x = layers.GlobalAveragePooling2D(name="gap")(x)
+    x = layers.Dropout(c.DROPOUT, name="dropout_1")(x)
+    x = layers.Dense(
+        c.DENSE_UNITS,
+        activation="relu",
+        kernel_regularizer=regularizers.l2(c.L2_REG),
+        name="dense_1",
+    )(x)
+    x = layers.BatchNormalization(name="bn_1")(x)
+    x = layers.Dropout(c.DROPOUT, name="dropout_2")(x)
+    outputs = layers.Dense(
+        nc,
+        activation="softmax",
+        dtype="float32",
+        name="predictions",
+    )(x)
     return tf.keras.Model(inputs, outputs, name=mname)
 
 

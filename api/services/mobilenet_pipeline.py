@@ -11,7 +11,7 @@ import numpy as np
 import tensorflow as tf
 from PIL import Image, UnidentifiedImageError
 
-from api.config import IMG_SIZE
+from api.config import IMG_SIZE, municipal_ensemble_weights
 from api.errors import WasteApiError
 from api.schemas import BinInfo, ContaminationInfo, PredictionResponse, TopProb
 from src.classes import CLASS_LABELS, get_class
@@ -159,10 +159,51 @@ def run_mobilenet(
     )
 
 
+def run_municipal_ensemble_or_single(
+    mobilenet_model: tf.keras.Model,
+    efficient_model: Optional[tf.keras.Model],
+    *,
+    batch: np.ndarray,
+    use_ensemble: bool,
+    class_labels: Optional[List[str]] = None,
+    use_municipal_contamination: bool = True,
+) -> MobilenetRun:
+    """Average softmax probabilities from both towers when ``use_ensemble`` and EfficientNet loads."""
+    t0 = time.perf_counter()
+    if use_ensemble and efficient_model is not None:
+        w_m, w_e = municipal_ensemble_weights()
+        preds_m = mobilenet_model.predict(batch, verbose=0)
+        preds_e = efficient_model.predict(batch, verbose=0)
+        preds = w_m * np.asarray(preds_m) + w_e * np.asarray(preds_e)
+    else:
+        preds = mobilenet_model.predict(batch, verbose=0)
+    inference_ms = (time.perf_counter() - t0) * 1000.0
+
+    prob_dict = prob_dict_from_preds(preds, class_labels=class_labels)
+    label = max(prob_dict, key=prob_dict.get)
+    confidence = prob_dict[label]
+    top3 = [TopProb(**row) for row in top_k_labels(prob_dict, 3)]
+    if use_municipal_contamination:
+        contam = contamination_info(batch, prob_dict, label)
+    else:
+        contam = neutral_underwater_contamination()
+
+    return MobilenetRun(
+        batch=batch,
+        label=label,
+        confidence=confidence,
+        prob_dict=prob_dict,
+        top3=top3,
+        contamination=contam,
+        inference_ms=inference_ms,
+    )
+
+
 def mobilenet_to_prediction_response(
     run: MobilenetRun,
     *,
     profile: str = "municipal",
+    ensemble: bool = False,
 ) -> PredictionResponse:
     if profile == "underwater":
         b = underwater_bin_info(run.label)
@@ -180,4 +221,5 @@ def mobilenet_to_prediction_response(
         inference_ms=round(run.inference_ms, 2),
         contamination=run.contamination,
         classifier_profile=cp,
+        ensemble=ensemble and cp == "municipal",
     )

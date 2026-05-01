@@ -77,6 +77,29 @@ Models saved **on the same machine** with `build_model` + `model.save()` will lo
 
 ---
 
+## Municipal ensemble (MobileNet + EfficientNetV2-B0)
+
+The API can blend **two** municipal checkpoints — same 3-bin head, distinct backbones:
+
+| File | Role |
+|------|------|
+| `models/mobilenetv2_waste.keras` (or `_final`) | Tower A — existing graph |
+| `models/efficientnetv2b0_waste.keras` (or `_final`) | Tower B — trained with Lambda EfficientNet preprocess |
+
+Train EfficientNet tower: `python -m src.train --backbone efficientnet`  
+Train both sequentially: `python -m src.train --backbone all`
+
+**Inference**
+
+- **`WASTE_MUNICIPAL_ENSEMBLE`** (default: unset = `auto`): if both towers load successfully, predictions use a weighted average of their softmax vectors. Use `off` to force MobileNet only; use `on` to **require** both (otherwise `503` with `ensemble_unavailable`).
+- **`WASTE_ENSEMBLE_WEIGHT_MOBILENET`** / **`WASTE_ENSEMBLE_WEIGHT_EFFICIENTNET`** (optional; defaults `1` / `1`, then normalized).
+
+**Health** exposes `efficientnet_municipal_loaded`, `municipal_ensemble_active`, etc.
+
+Lambda-preprocess constraints above apply **per** SavedModel (`mobilenet_v2.preprocess_input` vs `efficientnet_v2.preprocess_input`).
+
+---
+
 ## Reference
 
 - Environment definition: [`environment-classifier-tf216.yml`](../environment-classifier-tf216.yml) (repo root)
